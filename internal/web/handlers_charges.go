@@ -88,7 +88,8 @@ func (s *Server) recordPayment(w http.ResponseWriter, r *http.Request) {
 	var inv store.Invoice
 	if err == nil {
 		inv, err = s.billing.RecordPayment(id, amount, receivedOn, currentUser(r).Name)
-	} else {
+	}
+	if err != nil {
 		inv, _ = s.store.Invoice(id)
 	}
 	if inv.ID == 0 {
