@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -704,6 +705,145 @@ func TestRefundPurchaseRestoresBalanceOnce(t *testing.T) {
 
 	if _, err := st.RefundPurchase(p.ID, "Tunde Bakare", clock.Now()); !errors.Is(err, store.ErrAlreadyResolved) {
 		t.Fatalf("second store refund error = %v, want %v", err, store.ErrAlreadyResolved)
+	}
+}
+
+func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
+	ts, st := newTestServerWithStore(t, 0)
+	c := client(t, ts, "fm@palmgrovecourt.ng")
+	month := clock.MonthKey(clock.Today())
+
+	flatID := 0
+	for _, f := range st.Flats() {
+		if f.Label() == "C2" && f.Resident == "Daniel Okon" {
+			flatID = f.ID
+			break
+		}
+	}
+	if flatID == 0 {
+		t.Fatal("Daniel Okon's C2 flat is not seeded")
+	}
+	var invoice store.Invoice
+	for _, inv := range st.Invoices() {
+		if inv.FlatID == flatID && inv.Month == month {
+			invoice = inv
+			break
+		}
+	}
+	if invoice.ID == 0 {
+		t.Fatalf("C2 has no invoice for %s", month)
+	}
+	if got, want := invoice.Balance(), money.Naira(25_000); got != want {
+		t.Fatalf("C2 balance = %s, want %s", got, want)
+	}
+	beforePayments := len(invoice.Payments)
+	paymentURL := ts.URL + "/invoices/" + strconv.Itoa(invoice.ID) + "/payments"
+
+	var response struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Payment string `json:"payment"`
+		Paid    string `json:"paid"`
+		Balance string `json:"balance"`
+	}
+	res, err := c.PostForm(paymentURL, url.Values{
+		"amount":      {"40,000"},
+		"received_on": {clock.Today().Format("2006-01-02")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+		res.Body.Close()
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("overpayment status = %d, want 422", res.StatusCode)
+	}
+	if response.OK || response.Error == "" || response.Payment != "" {
+		t.Fatalf("overpayment response = %+v, want ok:false, a reason and no payment", response)
+	}
+	if response.Paid != "₦0.00" || response.Balance != "₦25,000.00" {
+		t.Fatalf("overpayment figures = paid %q, balance %q", response.Paid, response.Balance)
+	}
+
+	afterRefusal, err := st.Invoice(invoice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterRefusal.Payments) != beforePayments || afterRefusal.Balance() != invoice.Balance() {
+		t.Fatalf("refused payment changed invoice: payments %d -> %d, balance %s -> %s", beforePayments, len(afterRefusal.Payments), invoice.Balance(), afterRefusal.Balance())
+	}
+	code, body := get(t, c, ts.URL+"/invoices/"+strconv.Itoa(invoice.ID))
+	if code != http.StatusOK {
+		t.Fatalf("invoice after refused payment: status %d", code)
+	}
+	if !strings.Contains(body, "₦25,000.00") || strings.Contains(body, "₦40,000.00") {
+		t.Fatal("refreshed invoice does not show the unchanged balance and payment history")
+	}
+
+	code, js := get(t, c, ts.URL+"/static/payments.js")
+	if code != http.StatusOK {
+		t.Fatalf("payments.js: status %d", code)
+	}
+	gate := regexp.MustCompile(`(?s)if\s*\([^{}]*![A-Za-z_$][\w$]*\.ok[^{}]*![A-Za-z_$][\w$]*\.ok[^{}]*\)\s*\{`).FindStringIndex(js)
+	success := strings.Index(js, "Payment recorded")
+	if gate == nil || success < 0 || success < gate[1] {
+		t.Fatal("payments.js does not gate the success message on both the HTTP response and the confirmed payment response")
+	}
+	if !strings.Contains(js, ".error") || !strings.Contains(js, "Nothing was recorded") {
+		t.Fatal("payments.js does not show the server error and explain that nothing was recorded")
+	}
+
+	response = struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Payment string `json:"payment"`
+		Paid    string `json:"paid"`
+		Balance string `json:"balance"`
+	}{}
+	res, err = c.PostForm(paymentURL, url.Values{
+		"amount":      {"20,000"},
+		"received_on": {clock.Today().Format("2006-01-02")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+		res.Body.Close()
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !response.OK || response.Error != "" {
+		t.Fatalf("valid payment status = %d, response = %+v", res.StatusCode, response)
+	}
+	if response.Payment != "₦20,000.00" || response.Paid != "₦20,000.00" || response.Balance != "₦5,000.00" {
+		t.Fatalf("valid payment response = %+v", response)
+	}
+
+	afterPayment, err := st.Invoice(invoice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterPayment.Payments) != beforePayments+1 {
+		t.Fatalf("stored payments = %d, want %d", len(afterPayment.Payments), beforePayments+1)
+	}
+	stored := afterPayment.Payments[len(afterPayment.Payments)-1]
+	if stored.Amount != money.Naira(20_000) || stored.RecordedBy != "Tunde Bakare" {
+		t.Fatalf("stored payment = %+v", stored)
+	}
+	if afterPayment.Paid() != money.Naira(20_000) || afterPayment.Balance() != money.Naira(5_000) {
+		t.Fatalf("stored invoice paid = %s, balance = %s", afterPayment.Paid(), afterPayment.Balance())
+	}
+	code, body = get(t, c, ts.URL+"/invoices/"+strconv.Itoa(invoice.ID))
+	if code != http.StatusOK {
+		t.Fatalf("invoice after valid payment: status %d", code)
+	}
+	for _, want := range []string{"₦20,000.00", "₦5,000.00"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("refreshed invoice does not show %s", want)
+		}
 	}
 }
 
