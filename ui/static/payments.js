@@ -10,14 +10,6 @@ if (form) {
     message.textContent = text
   }
 
-  const updateSummary = (data) => {
-    document.getElementById('paid').textContent = data.paid
-    document.getElementById('balance').textContent = data.balance
-    const status = document.getElementById('status')
-    status.textContent = data.status
-    status.className = 'pill ' + data.status
-  }
-
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
     button.disabled = true
@@ -42,4 +34,12 @@ if (form) {
       button.disabled = false
     }
   })
+
+  const updateSummary = (data) => {
+    document.getElementById('paid').textContent = data.paid
+    document.getElementById('balance').textContent = data.balance
+    const status = document.getElementById('status')
+    status.textContent = data.status
+    status.className = 'pill ' + data.status
+  }
 }
