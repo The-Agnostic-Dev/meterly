@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -647,6 +648,125 @@ func paidInMonth(st *store.Store, flatID int, month string) money.Kobo {
 		}
 	}
 	return total
+}
+
+func TestInvoicePaymentRefusalAndPersistence(t *testing.T) {
+	ts, st := newTestServerWithStore(t, 0)
+	c := client(t, ts, "fm@palmgrovecourt.ng")
+
+	var flat store.Flat
+	for _, f := range st.Flats() {
+		if f.Resident == "Daniel Okon" && f.Label() == "C2" {
+			flat = f
+			break
+		}
+	}
+	if flat.ID == 0 {
+		t.Fatal("seeded flat for Daniel Okon in C2 not found")
+	}
+	month := clock.MonthKey(clock.Today())
+	var invoice store.Invoice
+	for _, inv := range st.Invoices() {
+		if inv.FlatID == flat.ID && inv.Month == month {
+			invoice = inv
+			break
+		}
+	}
+	if invoice.ID == 0 {
+		t.Fatalf("current-month invoice for %s not found", flat.Label())
+	}
+	if invoice.Balance() != money.Naira(25_000) || len(invoice.Payments) != 0 {
+		t.Fatalf("unexpected starting invoice: balance %s, payments %d", invoice.Balance(), len(invoice.Payments))
+	}
+
+	postPayment := func(amount string) (int, paymentResponse) {
+		t.Helper()
+		res, err := c.PostForm(ts.URL+"/charges/"+strconv.Itoa(invoice.ID)+"/payments", url.Values{
+			"amount":      {amount},
+			"received_on": {clock.Today().Format("2006-01-02")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var resp paymentResponse
+		if err := json.NewDecoder(res.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, resp
+	}
+
+	code, resp := postPayment("40,000")
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("overpayment status = %d, want 422", code)
+	}
+	if resp.OK || resp.Error == "" {
+		t.Fatalf("overpayment response = %+v, want an error explaining the refusal", resp)
+	}
+	if resp.Balance != "₦25,000.00" {
+		t.Fatalf("balance after refusal = %q, want ₦25,000.00", resp.Balance)
+	}
+	stored, err := st.Invoice(invoice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Payments) != 0 || stored.Balance() != money.Naira(25_000) {
+		t.Fatalf("refused payment changed invoice: balance %s, payments %d", stored.Balance(), len(stored.Payments))
+	}
+	code, page := get(t, c, ts.URL+"/charges/"+strconv.Itoa(invoice.ID))
+	if code != http.StatusOK {
+		t.Fatalf("invoice refresh after refusal: status %d", code)
+	}
+	if !strings.Contains(page, "₦25,000.00") || strings.Contains(page, "₦40,000.00") {
+		t.Fatal("refreshed invoice does not show the unchanged balance with no refused payment in its history")
+	}
+
+	code, resp = postPayment("10,000")
+	if code != http.StatusOK || !resp.OK {
+		t.Fatalf("accepted payment response: status %d, %+v", code, resp)
+	}
+	if resp.Payment != "₦10,000.00" || resp.Balance != "₦15,000.00" {
+		t.Fatalf("accepted payment response = %+v, want ₦10,000.00 paid and ₦15,000.00 balance", resp)
+	}
+	stored, err = st.Invoice(invoice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Payments) != 1 || stored.Payments[0].Amount != money.Naira(10_000) || stored.Balance() != money.Naira(15_000) {
+		t.Fatalf("accepted payment was not persisted correctly: %+v", stored.Payments)
+	}
+	code, page = get(t, c, ts.URL+"/charges/"+strconv.Itoa(invoice.ID))
+	if code != http.StatusOK {
+		t.Fatalf("invoice refresh after accepted payment: status %d", code)
+	}
+	if !strings.Contains(page, "₦10,000.00") || !strings.Contains(page, "₦15,000.00") {
+		t.Fatal("refreshed invoice does not show the persisted payment and reduced balance")
+	}
+
+	code, js := get(t, c, ts.URL+"/static/payments.js")
+	if code != http.StatusOK {
+		t.Fatalf("payments.js: status %d", code)
+	}
+	if !strings.Contains(js, "res.ok") || !strings.Contains(js, "data.ok") || !strings.Contains(js, "data.error") {
+		t.Fatal("payments.js does not use the response ok and error fields to handle a refusal")
+	}
+	if !strings.Contains(strings.ToLower(js), "nothing was recorded") {
+		t.Fatal("payments.js refusal message does not say that nothing was recorded")
+	}
+	refusal := strings.Index(js, "data.error")
+	success := strings.Index(js, "Payment recorded")
+	balanceUpdate := strings.Index(js, "data.balance")
+	if refusal < 0 || success < 0 || balanceUpdate < 0 {
+		t.Fatal("payments.js is missing the refusal, summary update, or success path")
+	}
+	returnAt := strings.Index(js[refusal:], "return")
+	if returnAt < 0 {
+		t.Fatal("payments.js refusal path does not return")
+	}
+	returnAt += refusal
+	if returnAt > balanceUpdate || returnAt > success {
+		t.Fatal("payments.js refusal path returns after the summary update or success message")
+	}
 }
 
 func TestRefundPurchaseRestoresBalanceOnce(t *testing.T) {
