@@ -418,6 +418,33 @@ func TestResidentDetailsSaved(t *testing.T) {
 	}
 }
 
+func TestResidentPhoneAcceptsCountryCode(t *testing.T) {
+	ts := newTestServer(t)
+	c := client(t, ts, "fm@palmgrovecourt.ng")
+	for _, phone := range []string{"+2348034471205", "+234 803 447 1205", "08034471205"} {
+		res, err := c.PostForm(ts.URL+"/flats/111", url.Values{
+			"name":  {"Tolu Fashola"},
+			"phone": {phone},
+			"email": {"tolu.fashola@gmail.com"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		page := string(body)
+		if strings.Contains(page, "Enter a Nigerian mobile number") {
+			t.Errorf("phone %q: response shows the Nigerian mobile number error", phone)
+		}
+		if !strings.Contains(page, "Resident details saved") {
+			t.Errorf("phone %q: response does not show Resident details saved", phone)
+		}
+		if !strings.Contains(page, "08034471205") {
+			t.Errorf("phone %q: response does not show the stored number 08034471205", phone)
+		}
+	}
+}
+
 func TestReceiptPrintButton(t *testing.T) {
 	ts := newTestServer(t)
 	c := client(t, ts, "chioma.okafor@gmail.com")
