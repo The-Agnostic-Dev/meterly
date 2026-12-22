@@ -10,14 +10,6 @@ if (form) {
     message.textContent = text
   }
 
-  const updateSummary = (data) => {
-    document.getElementById('paid').textContent = data.paid
-    document.getElementById('balance').textContent = data.balance
-    const status = document.getElementById('status')
-    status.textContent = data.status
-    status.className = 'pill ' + data.status
-  }
-
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
     button.disabled = true
@@ -29,6 +21,10 @@ if (form) {
         headers: { Accept: 'application/json' },
       })
       const data = await res.json()
+      if (!res.ok || !data.ok) {
+        show(data.error + ' Nothing was recorded.', 'error')
+        return
+      }
       updateSummary(data)
       show('Payment recorded. Balance is now ' + data.balance + '.', 'ok')
       form.querySelector('#payment-amount').value = ''
@@ -38,4 +34,12 @@ if (form) {
       button.disabled = false
     }
   })
+
+  const updateSummary = (data) => {
+    document.getElementById('paid').textContent = data.paid
+    document.getElementById('balance').textContent = data.balance
+    const status = document.getElementById('status')
+    status.textContent = data.status
+    status.className = 'pill ' + data.status
+  }
 }
