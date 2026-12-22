@@ -708,6 +708,49 @@ func TestRefundPurchaseRestoresBalanceOnce(t *testing.T) {
 	}
 }
 
+type paymentTestResponse struct {
+	OK      bool
+	Error   string
+	Payment string
+	Paid    string
+	Balance string
+}
+
+func decodePaymentResponse(t *testing.T, body io.Reader) paymentTestResponse {
+	t.Helper()
+	var raw struct {
+		OK      bool            `json:"ok"`
+		Error   string          `json:"error"`
+		Payment json.RawMessage `json:"payment"`
+		Paid    json.RawMessage `json:"paid"`
+		Balance json.RawMessage `json:"balance"`
+	}
+	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	moneyField := func(name string, value json.RawMessage) string {
+		if len(value) == 0 || string(value) == "null" {
+			return ""
+		}
+		var formatted string
+		if err := json.Unmarshal(value, &formatted); err == nil {
+			return formatted
+		}
+		var kobo money.Kobo
+		if err := json.Unmarshal(value, &kobo); err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		return kobo.String()
+	}
+	return paymentTestResponse{
+		OK:      raw.OK,
+		Error:   raw.Error,
+		Payment: moneyField("payment", raw.Payment),
+		Paid:    moneyField("paid", raw.Paid),
+		Balance: moneyField("balance", raw.Balance),
+	}
+}
+
 func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 	ts, st := newTestServerWithStore(t, 0)
 	c := client(t, ts, "fm@palmgrovecourt.ng")
@@ -739,13 +782,6 @@ func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 	beforePayments := len(invoice.Payments)
 	paymentURL := ts.URL + "/invoices/" + strconv.Itoa(invoice.ID) + "/payments"
 
-	var response struct {
-		OK      bool   `json:"ok"`
-		Error   string `json:"error"`
-		Payment string `json:"payment"`
-		Paid    string `json:"paid"`
-		Balance string `json:"balance"`
-	}
 	res, err := c.PostForm(paymentURL, url.Values{
 		"amount":      {"40,000"},
 		"received_on": {clock.Today().Format("2006-01-02")},
@@ -753,10 +789,7 @@ func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
-		res.Body.Close()
-		t.Fatal(err)
-	}
+	response := decodePaymentResponse(t, res.Body)
 	res.Body.Close()
 	if res.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("overpayment status = %d, want 422", res.StatusCode)
@@ -796,13 +829,6 @@ func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 		t.Fatal("payments.js does not show the server error and explain that nothing was recorded")
 	}
 
-	response = struct {
-		OK      bool   `json:"ok"`
-		Error   string `json:"error"`
-		Payment string `json:"payment"`
-		Paid    string `json:"paid"`
-		Balance string `json:"balance"`
-	}{}
 	res, err = c.PostForm(paymentURL, url.Values{
 		"amount":      {"20,000"},
 		"received_on": {clock.Today().Format("2006-01-02")},
@@ -810,10 +836,7 @@ func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
-		res.Body.Close()
-		t.Fatal(err)
-	}
+	response = decodePaymentResponse(t, res.Body)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK || !response.OK || response.Error != "" {
 		t.Fatalf("valid payment status = %d, response = %+v", res.StatusCode, response)
