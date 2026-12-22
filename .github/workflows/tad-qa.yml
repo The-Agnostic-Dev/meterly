@@ -12,7 +12,7 @@ concurrency:
 jobs:
   qa:
     name: TAD QA
-    if: startsWith(github.head_ref, 'tad/') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.head_ref, 'tad/') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref_name, 'tad/proof/'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -36,3 +36,38 @@ jobs:
       - name: Test
         run: |
           go test ./...
+  browser:
+    name: TAD browser
+    if: startsWith(github.ref_name, 'tad/proof/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: App settings
+        env:
+          TAD_QA_ENV: ${{ secrets.TAD_QA_ENV }}
+        run: if [ -n "$TAD_QA_ENV" ]; then printf '%s\n' "$TAD_QA_ENV" >> .env; fi
+      - name: Keep the browser scripts out of the app
+        run: mv tad-proof "$RUNNER_TEMP/tad-proof"
+      - name: Start the app
+        run: docker compose -f compose.yaml up -d --build
+      - name: Follow each "Done when" line
+        env:
+          TAD_APP_URL: http://localhost:5120
+        run: |
+          for i in $(seq 1 90); do curl -s -o /dev/null "$TAD_APP_URL" && break; sleep 2; done
+          cd "$RUNNER_TEMP/tad-proof"
+          npm init -y > /dev/null
+          npm install --no-save @playwright/test@1
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - name: App log
+        if: failure()
+        run: docker compose -f compose.yaml logs --tail 80
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recording
+          path: ${{ runner.temp }}/tad-proof/recording
+          if-no-files-found: ignore
+          retention-days: 30
