@@ -780,7 +780,7 @@ func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 		t.Fatalf("C2 balance = %s, want %s", got, want)
 	}
 	beforePayments := len(invoice.Payments)
-	paymentURL := ts.URL + "/invoices/" + strconv.Itoa(invoice.ID) + "/payments"
+	paymentURL := ts.URL + "/charges/" + strconv.Itoa(invoice.ID) + "/payments"
 
 	res, err := c.PostForm(paymentURL, url.Values{
 		"amount":      {"40,000"},
@@ -808,7 +808,7 @@ func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 	if len(afterRefusal.Payments) != beforePayments || afterRefusal.Balance() != invoice.Balance() {
 		t.Fatalf("refused payment changed invoice: payments %d -> %d, balance %s -> %s", beforePayments, len(afterRefusal.Payments), invoice.Balance(), afterRefusal.Balance())
 	}
-	code, body := get(t, c, ts.URL+"/invoices/"+strconv.Itoa(invoice.ID))
+	code, body := get(t, c, ts.URL+"/charges/"+strconv.Itoa(invoice.ID))
 	if code != http.StatusOK {
 		t.Fatalf("invoice after refused payment: status %d", code)
 	}
@@ -859,7 +859,7 @@ func TestOverpaymentIsRefusedAndValidPaymentPersists(t *testing.T) {
 	if afterPayment.Paid() != money.Naira(20_000) || afterPayment.Balance() != money.Naira(5_000) {
 		t.Fatalf("stored invoice paid = %s, balance = %s", afterPayment.Paid(), afterPayment.Balance())
 	}
-	code, body = get(t, c, ts.URL+"/invoices/"+strconv.Itoa(invoice.ID))
+	code, body = get(t, c, ts.URL+"/charges/"+strconv.Itoa(invoice.ID))
 	if code != http.StatusOK {
 		t.Fatalf("invoice after valid payment: status %d", code)
 	}
