@@ -29,6 +29,10 @@ if (form) {
         headers: { Accept: 'application/json' },
       })
       const data = await res.json()
+      if (!res.ok || !data.ok) {
+        show((data.error || 'Payment could not be recorded.') + ' Nothing was recorded.', 'error')
+        return
+      }
       updateSummary(data)
       show('Payment recorded. Balance is now ' + data.balance + '.', 'ok')
       form.querySelector('#payment-amount').value = ''
