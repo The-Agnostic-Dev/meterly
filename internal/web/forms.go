@@ -18,7 +18,14 @@ type residentForm struct {
 var phonePattern = regexp.MustCompile(`^0[789][01]\d{8}$`)
 
 func cleanPhone(s string) string {
-	return strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(s))
+	s = strings.NewReplacer(" ", "", "-", "", "(", "", ")", "", ".", "").Replace(strings.TrimSpace(s))
+	switch {
+	case strings.HasPrefix(s, "+234") && len(s) == 14:
+		return "0" + s[4:]
+	case strings.HasPrefix(s, "234") && len(s) == 13:
+		return "0" + s[3:]
+	}
+	return s
 }
 
 func (f *residentForm) validate() bool {
